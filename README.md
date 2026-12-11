@@ -6,9 +6,9 @@ An empirical finance research project completed for **ACCT 3112: Accounting Data
 
 **Authors:** Chi Ki Fu (Niki Fu) and Chun Man Jonathan Chan
 
-[View Research Report](https://nikianafu.github.io/Corporate-innovation-stock-returns/) · [Niki's Portfolio](https://nikianafu.github.io/) · [LinkedIn](https://www.linkedin.com/in/niki-fu/)
+[View Research Report](https://nikianafu.github.io/Corporate-innovation-stock-returns/Corporate-innovation-stock-returns.html) · [Niki's Portfolio](https://nikianafu.github.io/) · [LinkedIn](https://www.linkedin.com/in/niki-fu/)
 
-> The research-report link will become available after the knitted report is uploaded as `index.html` and GitHub Pages is enabled. The URL must match the repository's exact name and capitalization.
+The knitted report is stored in this repository as `Corporate-innovation-stock-returns.html`. `index.html` redirects the project site to that file, so both the report URL and `https://nikianafu.github.io/Corporate-innovation-stock-returns/` open the same page.
 
 ## Overview
 
@@ -92,7 +92,7 @@ The patents-per-employee spread is significant in the broad “Other” industry
 The project materials include:
 
 - Full-report R Markdown source
-- Knitted HTML report, published as `index.html` when available
+- Knitted HTML report: `Corporate-innovation-stock-returns.html` (`index.html` redirects to it)
 - Research-poster source and HTML output
 - Data preparation and analysis scripts
 - This README
