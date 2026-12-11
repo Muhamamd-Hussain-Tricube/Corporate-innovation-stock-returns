@@ -1,0 +1,1356 @@
+---
+title: "Corporate Innovation and Stock Returns"
+author: "Chi Ki Fu and Chun Man Jonathan Chan"
+date: "`r format(Sys.Date(), '%Y-%m-%d')`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    number_sections: true
+    theme: flatly
+    df_print: paged
+  pdf_document:
+    toc: true
+    toc_depth: 2
+subtitle: "ACCT 3112 Final Project — Patents, Innovative Efficiency, and Market-Adjusted Performance"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE,
+  fig.width = 8,
+  fig.height = 4.5
+)
+
+.libPaths(c(
+  "niki_report 2.Rlib",
+  .libPaths()
+))
+
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(ggplot2)
+  library(broom)
+  library(scales)
+  library(stringr)
+  library(stargazer)
+  library(kableExtra)
+})
+
+
+# Folder containing report and helper script
+idea_dir <- "/Users/nikiana/Desktop/Acct 3112/Corporate-innovation-stock-returns"
+
+# Original folder containing the project data
+project_dir <- "/Users/nikiana/Desktop/Acct 3112/niki_report 2/ACCT3112 Group Project/Idea 0. Patents as innovation /innovation_project_data"
+
+clean_dir <- file.path(project_dir, "clean")
+metadata_dir <- file.path(project_dir, "metadata")
+
+source(file.path(idea_dir, "03_analysis_helpers.R"))
+```
+
+
+# Research question
+
+Do firms that produce **more patents, or more patents per employee / per R&D dollar**, earn **higher future stock** returns?
+We try to find out any stock returns premiums survive after removing the market index return.
+
+# Null hypotheses
+
+The tests below follow one sequence: first **how much** a firm patents (H1), then **how influential** those patents are (H2), then whether the pattern is **robust** across industries.
+
+- **H1 (quantity):** Patent intensity — raw patent counts and patents scaled by employees, assets, or R&D — **does not** predict future stock returns.
+- **H2 (citations, built on H1):** Repeating the same tests with citation-based measures -how often a firm’s patents are cited by future subsequent patents—instead of patent counts, citation intensity **does not** predict future stock returns. H2 is an alternative measurement of the same question, not a claim that citations explain returns *beyond* the count.
+- **Robustness (industry):** The H1/H2 innovation–return pattern **does not** change in a material way across pharmaceuticals, semiconductors, and other industries.
+
+**How H2 sits on top of H1.** H1 asks whether *more* patenting is associated with higher future returns. A raw count, however, treats a breakthrough patent and a routine patent as equal. H2 therefore repeats the H1 portfolio sorts and regressions using citations per patent (and year-normalized citations) as the innovation score. If the H1 result is about quantity, H2 asks whether a quality-style score tells the same story. We also recode H1’s top tercile as a **high-innovation dummy** and run a **binomial test** of whether that group records positive market-adjusted returns more often than chance (50%).
+
+# Data and cleaning
+
+## Step 1: Collect Data from Sources (01_download_missing_data)
+
+| Database | Role | Coverage used |
+|----------|------|----------------|
+| WRDS US Patents (`uspatents_meta`, `uspatents_gvkey_linking`) | Patent grants, forward citations, firm links | 2011–2019 |
+| Compustat `funda` | Assets, R&D (`xrd`), employees (`emp`), SIC | 2011–2019 |
+| CRSP monthly stock file + `msenames` | Returns, market cap, share codes | 2011–2020 |
+| CRSP monthly index (`msi`) | Value-weighted market return `vwretd` | 2011–2020 |
+
+### Understanding the data sources and code
+
+We combine four data sources to study whether firms’ innovation is related to future stock returns.
+
+#### 1. WRDS US Patents: measuring innovation
+
+We use patent data for 2011–2019.
+
+- `uspatents_meta` contains patent information, including grant dates and forward citations. Forward citations are citations a patent
+  receives from later patents and can indicate its technological impact.
+- `uspatents_gvkey_linking` connects patents to companies using `gvkey`, the company identifier used in Compustat.
+
+Purpose: Measure firms’ innovation activity and connect patent information to their financial data.
+
+#### 2. Compustat: measuring company characteristics
+
+We use the Compustat annual fundamentals table, `funda`, for 2011–2019.
+
+The main variables used in the code are:
+
+- `at`: total assets, used as a measure of company size.
+- `xrd`: research and development (R&D) expenditure.
+- `emp`: number of employees (in thousands).
+- `sic`: an industry classification code used to group companies into pharmaceuticals, semiconductors, and other industries.
+- `gvkey`: the company identifier used to connect financial and patent data.
+- `fyear`: the fiscal-year label for the annual financial record.
+- `datadate`: the fiscal year-end date associated with that record; its calendar year may differ from `fyear`. Grouping by gvkey and fyear, then keeping the latest datadate in order to retain the record with the most recent accounting date when a company has multiple records for the same fiscal-year label.
+
+Purpose: It provides financial and company information and measure firm characteristics and provide the R&D and industry information needed for analysis.
+
+#### 3. CRSP stock data: measuring stock performance
+
+We use CRSP monthly stock data and the stock names table, `msenames`, for 2011–2020.
+
+The monthly stock data provide returns, prices, and shares outstanding.
+Prices and shares outstanding are used to calculate market capitalization.
+The stock names table provides security information, including share codes, which help identify the types of shares included in the sample.
+
+In the code, `permno` is CRSP’s identifier for a stock or security.
+It differs from `gvkey`, which identifies a company in Compustat.
+We use the Compustat–CRSP link history to connect these identifiers and check that each link is valid at the company’s accounting date.
+
+Purpose: To examine stock performance after innovation has been measured.
+
+#### 4. CRSP market index: providing a benchmark
+
+We use the CRSP monthly index table, `msi`, for 2011–2020.
+
+The variable `vwretd` measures the value-weighted market return, including distributions. “Value-weighted” means that companies with
+larger market capitalizations receive greater weight in the index.
+
+Purpose: Provide a market benchmark against which individual stock or portfolio returns can be compared.
+
+#### Why the coverage differs across sources
+
+Patent and accounting data cover 2011–2019, while stock and market returns extend through 2020.
+The extra year allows us to examine subsequent returns for innovation measured in 2019, subject to the return window used in the analysis.
+
+#### How the sources work together
+
+The data are connected in the following way:
+
+1. Patent records are linked to companies using `gvkey`.
+`raw/patents_meta_2011_2019.rds` contains patent information.
+`raw/patent_gvkey_links_2011_2019.rds` links patents to companies using `gvkey`.
+
+2. Compustat provides those companies’ annual financial characteristics.
+`raw/compustat_funda_2011_2019.rds` provides annual financial data, including assets and R&D expenditure.
+`raw/compustat_emp_txditc_2011_2019.rds` supplies additional variables, including employee counts.
+
+3. The Compustat–CRSP link history connects `gvkey` to `permno`.
+`raw/compustat_crsp_link_history.rds` links the Compustat company identifier, `gvkey`, to the CRSP security identifier, `permno`.
+
+4. CRSP provides stock returns, while `vwretd` provides the market benchmark.
+`raw/crsp_monthly_2011_2019.rds` and `raw/crsp_monthly_2020.rds` provide monthly stock data.
+`raw/crsp_security_names_2011_2019.rds` supplies security identification and classification information.
+`raw/crsp_msi_2011_2020.rds` provides the market benchmark, measured using `vwretd`.
+
+## Step 2: Basic Data Cleaning Workflow (02_clean_build_panel.R):
+
+1. Normalize keys,
+2. Collapse firm–years,
+3. Restrict Compustat–CRSP links to unique date-valid PERMNOs, keep common shares (`shrcd` 10/11), and
+4. Never fill missing R&D or employees with zero.
+
+This script prepares the firm-year and monthly datasets needed to study innovation and future stock returns.
+It loads previously cleaned Compustat records and standardizes firm identifiers, fiscal years, and reporting dates.
+It adds employee numbers and deferred tax information, then constructs a book-equity measure for subsequent analysis.
+Only firm-years with a unique, date-valid Compustat–CRSP link are retained for matching accounting data to stock returns.
+CRSP monthly observations are matched to security-name histories to identify the share classifications valid on each date.
+The script retains ordinary common shares with finite returns and positive market capitalization.
+It merges the CRSP value-weighted market return and calculates market-adjusted returns by subtracting this benchmark.
+Patent metadata are cleaned to standardize identifiers, remove duplicate patents, and calculate grant years and application-to-grant lags.
+Patent ownership links are resolved by prioritizing higher matching scores and then the initial-assignee indicator.
+The linked patents are aggregated into firm-year patent counts, total forward citations, and average grant lags.
+Citation quality is measured using citations per patent and normalized against the corresponding grant-year average.
+These innovation measures are merged with accounting records, with unmatched firm-years treated as having no observed patents.
+The script constructs patent intensity ratios, logarithmic measures, industry classifications, and within-year winsorized predictors.
+It attaches returns from July of the following year through June of the subsequent year and adds valuation and June-size variables.
+Finally, it saves reusable datasets, sample-flow counts, and summary statistics, providing the empirical foundation for the report.
+
+**Look-ahead rule and the 12-month “future” window:**
+Fiscal year $t$ patents and accounting totals are used only for returns from **July of year $t+1$ through June of year $t+2$**.
+We study *future* returns so that the market has had time to observe granted patents. Grant dates, not application dates, define when a patent becomes public; using later returns avoids treating information that investors could not yet have seen as if it were already priced.
+
+The June–July formation calendar is the standard academic portfolio year. Forming portfolios in the middle of the calendar year, rather than on 1 January or 31 December, also reduces the chance that incomplete year-end filings or seasonal reporting noise drive the sort. Simply, to avoid incomplete data due to holidays, we avoid defining 1 January to 31 December as a portfolio year. For example, if the information year is 2018, the required return window is July 2019–June 2020; if the information year is 2019, the required return window is July 2020–June 2021.
+
+The **12-month holding period** is the main window (a one-year “after” period). As extra tests we also report a **short-term 3-month** window immediately after formation (July–September). A **long-term 3-year** window would require CRSP returns well beyond 2020, which this dataset does not contain, so we do not claim a three-year drift result.
+
+Also, non-patenting linked firms are coded as zero patents.
+
+## Step 3: Data Analysis Workflow (03_analysis_helpers.R):
+
+This file defines reusable functions that make the innovation–return analysis more consistent and easier to reproduce.
+Its winsorization function limits extreme observations using the first and ninety-ninth percentiles by default.
+The tercile-assignment function excludes missing innovation measures and divides observations into Low, Mid, and High groups.
+These rankings are calculated within formation years, although annual firm-level sorts require one observation per firm-year as input.
+The portfolio function calculates monthly value-weighted returns for each tercile using the supplied market capitalizations.
+It also records the number of observations contributing to each portfolio, helping assess portfolio coverage.
+The high-minus-low function reshapes portfolio returns and subtracts the Low portfolio return from the High portfolio return.
+This spread summarizes the return difference between portfolios with relatively high and low measured innovation.
+A summary function reports the spread’s average, standard deviation, number of months, conventional t-statistic, and p-value.
+The spread-bootstrap function resamples monthly spreads to estimate a bootstrap mean, standard error, and percentile confidence interval.
+The regression function relates the selected return measure to innovation while controlling for size, book-to-market, industry, and fiscal year.
+It removes observations missing the selected predictor, dependent variable, or required numerical controls before fitting the model.
+The table function uses broom to extract coefficient estimates, confidence intervals, sample sizes, and adjusted goodness-of-fit statistics.
+The coefficient-bootstrap function resamples input rows and refits the regression, so monthly-panel input produces firm-month rather than clustered resampling.
+Together, these helpers support comparable portfolio and regression tests across innovation measures and raw versus market-adjusted returns.
+
+
+
+
+```{r load-panels, echo=FALSE}
+firm_year <- readRDS(file.path(clean_dir, "firm_year_panel.rds")) #firm-year, one company in one year
+monthly <- readRDS(file.path(clean_dir, "analysis_panel.rds"))    #firm-month panel for monthly stock returns
+flow <- read.csv(file.path(metadata_dir, "sample_flow_table.csv")) # Show below
+
+knitr::kable(
+  flow,
+  col.names = c("Sample description", "Observations"),
+  caption = "Sample construction and eligibility counts"
+)
+```
+
+Summary of the table:
+The initial Compustat sample contains 103,230 firm-year observations for 2011–2019, of which 48,150 have a unique eligible Compustat–CRSP link. Merging patent information retains these 48,150 firm-years.
+
+Separately, the CRSP monthly sample decreases from 872,684 to 432,618 observations after restricting it to common shares with valid returns and market capitalization. Among the linked firm-years, 41,410 have positive employee counts, 17,956 have positive R&D expenditure, and 43,515 have positive total assets, making them eligible for the corresponding patent-intensity measures. The final monthly analysis panel contains 339,271 firm-month observations.
+
+These counts describe different observation units and eligibility conditions, rather than a single sequence of sample reductions.
+
+The patent-ratio variables already exist in the datasets and were winsorized during earlier cleaning.
+
+Winsorizing at the 1st and 99th percentiles within each year means replacing values below that year’s 1st percentile with the lower cutoff, and values above its 99th percentile with the upper cutoff. This limits extreme values without deleting observations.
+
+## Exploratory look at the raw (cleaned) panel: what is missing
+
+The counts above are not a single funnel. Some rows drop because a firm never listed on CRSP; others drop only for a particular ratio because `emp` or `xrd` is missing. Missing R&D is especially common and is **not** recoded as zero.
+
+```{r eda-missing, echo=FALSE}
+missing_tbl <- firm_year %>%
+  summarise(
+    firm_years = n(),
+    firms = n_distinct(gvkey),
+    missing_emp = sum(is.na(emp)),
+    missing_xrd = sum(is.na(xrd)),
+    missing_at = sum(is.na(at)),
+    missing_sich = sum(is.na(sich)),
+    zero_patents = sum(n_patents == 0),
+    positive_patents = sum(n_patents > 0)
+  )
+
+knitr::kable(
+  missing_tbl,
+  caption = "Missingness and patenting in the linked firm-year panel"
+)
+```
+
+A large share of linked firm-years have no granted patents in that year (coded as zero, not missing). Employee counts are missing for some firms, and R&D is missing for most. Patent-per-R&D tests therefore use a much smaller sample than patent-count or patents-per-assets tests. Industry codes (`sich`) are used later for the robustness split; firms without a usable SIC are grouped as “Other”.
+
+## Standardized innovation measures
+
+```{r measures-def}
+# patents_per_emp, patents_per_rd, patents_per_at already in firm_year / monthly
+# Winsorized at 1%/99% within year during cleaning.
+
+# creates a naming dictionary
+measure_labels <- c(
+  patents_per_emp = "Patents / employees",
+  patents_per_rd = "Patents / R&D (innovative efficiency)",
+  patents_per_at = "Patents / assets",
+  cites_per_patent_norm = "Citations per patent (year-normalized)",
+  log_patents = "log(1 + patent count)"
+)
+```
+
+For every firm–month we keep **both** return outcomes:
+
+- **Raw return:** `ret` (winsorized as `ret_w`)
+- **Market-adjusted return:** `excess_ret = ret - vwretd` (winsorized as `excess_ret_w`)
+
+Every predictive test below is run on both series, allowing the test to examine whether innovation predicts stock returns generally and performance relative to the market.
+Although the variable is named excess_ret, here it means return above the market, not return above the risk-free rate.
+
+# Descriptive evidence (Idea 0)
+```{r descriptives, echo=FALSE}
+
+# 1. Select the variables to summarize:
+desc_vars <- c(
+  "n_patents", "patents_per_emp", "patents_per_rd",
+  "patents_per_at", "cites_per_patent", "rd_per_at",
+  "at", "emp", "xrd"
+)
+
+# 2. Calculate summary statistics:
+desc_tbl <- firm_year %>%
+  summarise(across(
+    all_of(desc_vars),
+    list(
+      N = ~sum(!is.na(.)),
+      Mean = ~mean(., na.rm = TRUE),
+      SD = ~sd(., na.rm = TRUE),
+      P25 = ~quantile(., 0.25, na.rm = TRUE),
+      Median = ~median(., na.rm = TRUE),
+      P75 = ~quantile(., 0.75, na.rm = TRUE)
+    ),
+    .names = "{.col}__{.fn}"
+  )) %>%
+  pivot_longer(
+    everything(),
+    names_to = c("variable", "stat"),
+    names_sep = "__"
+  ) %>%
+  pivot_wider(
+    names_from = stat,
+    values_from = value
+  )
+
+#prints the resulting table:
+knitr::kable(
+  desc_tbl,
+  col.names = c("Variable", "N", "Mean", "SD", "P25", "Median", "P75"),
+  digits = c(0, 0, 4, 4, 4, 4, 4),
+  format.args = list(scientific = FALSE, big.mark = ","),
+  caption = "Descriptive statistics for the firm-year sample"
+)
+```
+
+The descriptive statistics show substantial differences in innovation activity and firm characteristics across the sample.
+
+Across 48,150 firm-year observations, the average patent count is 15.78, but the median is 0 and the 75th percentile is only 2 patents.
+Together with the large standard deviation of 158.62, this indicates that patent activity is highly concentrated among a relatively small number of firm-years.
+
+Patents per employee and patents per unit of assets also have 0 medians, while citations per patent average 1.34 but have a median of 0.
+R&D intensity averages approximately 11.15% of total assets, compared with a median of 3.47%.
+
+Assets, employment, and R&D expenditure likewise have means substantially above their medians, indicating right-skewed distributions with some very large observations.
+
+# How the five innovation measures move together across firm-years
+```{r corr-plot, fig.cap="Correlations among innovation input/output measures (firm–years with complete data).", echo=FALSE}
+corr_dat <- firm_year %>%
+  select(rd_per_at, patents_per_at, patents_per_emp, patents_per_rd, cites_per_patent) %>%
+  filter(if_all(everything(), ~!is.na(.)))
+
+# Calculate correlations
+corr_mat <- cor(corr_dat)
+corr_long <- as.data.frame(as.table(corr_mat))
+names(corr_long) <- c("x", "y", "corr")
+
+ggplot(corr_long, aes(x, y, fill = corr)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = sprintf("%.2f", corr)), size = 3) +
+  scale_fill_gradient2(low = "darkred", mid = "white", high = "#2166AC", midpoint = 0) +
+  labs(
+  title = "Innovation Measure Correlations",
+  x = NULL,
+  y = NULL,
+  fill = "Corr"
+) +
+theme_minimal(base_size = 12) +
+theme(
+  plot.title = element_text(hjust = 0.5),
+  axis.text.x = element_text(angle = 30, hjust = 1)
+)
+```
+
+Result Interpretation: Blue indicates positive correlation. Red indicates negative correlation. White indicates correlation near zero.
+
+Patents per unit of assets and patents per employee have the strongest correlation (0.75), followed by patents per unit of assets
+and patents per unit of R&D expenditure (0.52). The 0.75 correlation between patents per unit of assets and patents per employee indicates a strong positive linear relationship: firm-years with more patents relative to their assets also tend to have more patents relative to their workforce.
+
+R&D intensity is moderately positively correlated with patents per unit of assets (0.37) and patents per employee (0.36), but weakly negatively correlated with patents per unit of R&D expenditure (-0.09).
+
+Citations per patent have only weak correlations with the other measures, suggesting that this citation-based measure captures a different aspect of innovation. That weak link is why H2 repeats the return tests with citations instead of treating citations as a control that must “beat” the patent count.
+
+(These results use only firm-years with complete data for all five variables and describe associations rather than causal relationships.)
+
+# The distribution of innovation intensity among patenting firm-years
+```{r hist-intensity, fig.cap="Distribution of patents per employee and patents per R&D (patenting firm–years).", echo=FALSE}
+plot_dat <- firm_year %>%
+  filter(has_patent) %>%
+  select(patents_per_emp, patents_per_rd) %>%
+  pivot_longer(everything(), names_to = "measure", values_to = "value") %>%
+  filter(!is.na(value), value < quantile(value, 0.99, na.rm = TRUE))
+
+ggplot(plot_dat, aes(value)) +
+  geom_histogram(bins = 40, fill = "blue", color = "white") +
+  facet_wrap(~measure, scales = "free") +
+  labs(
+    title = "Innovation Intensity among Patenting Firms",
+    x = "Measure value", y = "Firm–years"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+Among patenting firm-years, patents per employee and patents per unit of R&D expenditure both exhibit strongly right-skewed distributions. Most observations have relatively low patent intensity, while a small minority have substantially higher ratios, indicating considerable variation in patent output relative to workforce size and research spending.
+
+# What the High–Low spread means
+
+In asset pricing, a **spread** is the return difference between two groups of stocks formed on a characteristic. Two textbook examples are book-to-market and firm size. Our innovation High–Low spread uses the same structure, but the grouping variable is innovation, not valuation or size.
+
+**Book-to-market (BE/ME).** Book value is the value of equity on the balance sheet. Historically, firms with high BE/ME tend to have low earnings on assets, and those low earnings persist for years before and after the ratio is measured. High BE/ME therefore looks like a risk characteristic: high risk should mean high expected return, so high BE/ME stocks should earn higher average returns than low BE/ME stocks.
+
+**Firm size.** Controlling for book-to-market, small firms tend to have lower earnings on assets than large firms and can suffer earnings depressions that bypass large firms. Small firms therefore look riskier, so they should earn higher average returns.
+
+**Our innovation High–Low spread.** Each June/July we rank firms into Low, Mid, and High innovation terciles (for example, patents per employee). We form value-weighted portfolios and compute High minus Low monthly returns. Under H1, this spread averages zero. A reliably positive spread means high-innovation firms subsequently outperformed low-innovation firms. It is **not** a small-minus-big size spread: both legs are value-weighted, and later regressions still control for log market cap and book-to-market.
+
+# Portfolio sorts: raw vs market-adjusted returns (H1)
+
+# Why compare raw and market-adjusted returns?
+Stock returns reflect both company-specific developments and movements in the overall market. We therefore compare raw monthly returns with market-adjusted returns, calculated by subtracting the CRSP value-weighted market return from each stock’s return in the same month.
+
+For example, if a stock earns 5% while the market earns 3%, its market-adjusted return is 2%. This comparison helps distinguish performance relative to the market from gains that occur during a generally rising market.
+
+# How are the portfolios constructed?
+At each annual portfolio formation date, firms are ranked using their lagged innovation measures and divided into three groups: low, middle, and high innovation. We then calculate value-weighted monthly returns, meaning that larger firms receive greater weight, and compare the high-innovation portfolio with the low-innovation portfolio.
+
+This High–Low spread measures whether high-innovation firms subsequently outperform low-innovation firms. We perform the comparison using both raw and market-adjusted returns.
+
+However, subtracting the same monthly market return from both portfolios leaves their difference unchanged. Therefore, identical High–Low results are expected when the portfolio membership, weights, and return treatment are otherwise the same. This subtraction alone does not establish that the spread is independent of market risk.
+
+Each June/July formation year, firms are sorted into **terciles** of the lagged innovation measure. We compute value-weighted monthly portfolio returns and the High-Low spread, using raw returns and then market-adjusted returns.
+
+**Note on High-Low spreads.** Subtracting the same market return `vwretd` from every stock in a month cancels in the long–short difference: $(R_H - R_m) - (R_L - R_m) = R_H - R_L$. So **H-L means are identical** for raw and market-adjusted returns. Market adjustment still changes **tercile return levels** and **firm-level regressions**, which we report side by side.
+
+```{r portfolio-sorts, echo=FALSE}
+measures <- c("patents_per_emp", "patents_per_rd", "patents_per_at", "log_patents")
+
+run_sorts <- function(return_col) {
+  lapply(measures, function(m) {
+    pm <- portfolio_monthly(monthly, m, return_col = return_col)
+    hl <- hl_series(pm)
+    bind_cols(
+      tibble(measure = m, return_type = return_col),
+      summarise_hl(hl),
+      bootstrap_hl(hl, bootsize = 250)
+    )
+  }) %>% bind_rows()
+}
+
+sort_raw <- run_sorts("ret_w")
+sort_ex <- run_sorts("excess_ret_w")
+sort_results <- bind_rows(sort_raw, sort_ex) %>%
+  mutate(
+    measure_lab = measure_labels[measure],
+    return_lab = ifelse(return_type == "ret_w", "Raw return", "Market-adjusted (ret - vwretd)")
+  )
+
+sort_results %>%
+  select(measure_lab, return_lab, n_months, mean_hl, t_stat, p_value, ci_low, ci_high)
+```
+
+Across 102 months, high-innovation portfolios outperform low-innovation portfolios for three of the four measures examined.
+
+The average monthly High–Low spread is approximately 0.54 percentage points for patents per employee, 0.66 percentage points for patents per unit of assets, and 0.34 percentage points for the logarithm of one plus patent count; all three are statistically significant at the conventional 5% level.
+
+By contrast, patents per unit of R&D expenditure produce a smaller spread of approximately 0.09 percentage points, which is not statistically significant. The reported raw and market-adjusted High–Low results are identical, consistent with a common market benchmark cancelling when the two portfolio returns are subtracted.
+
+# Short-term (3-month) window after grant-year information becomes usable
+
+The main tests use the full 12-month holding period after June/July formation. The next table repeats the High–Low sort using only **July–September** of the formation year — a short “after grant” window closer to when fiscal-year $t$ patents first enter the tradable sample.
+
+```{r short-horizon, echo=FALSE}
+short_monthly <- monthly %>%
+  filter(month %in% c(7L, 8L, 9L))
+
+short_sorts <- lapply(c("patents_per_emp", "patents_per_rd", "cites_per_patent_norm"), function(m) {
+  hl <- hl_series(portfolio_monthly(short_monthly, m, return_col = "ret_w"))
+  bind_cols(tibble(measure = m, window = "3-month (Jul-Sep)"), summarise_hl(hl))
+}) %>% bind_rows()
+
+long_sorts <- lapply(c("patents_per_emp", "patents_per_rd", "cites_per_patent_norm"), function(m) {
+  hl <- hl_series(portfolio_monthly(monthly, m, return_col = "ret_w"))
+  bind_cols(tibble(measure = m, window = "12-month (Jul-Jun)"), summarise_hl(hl))
+}) %>% bind_rows()
+
+bind_rows(short_sorts, long_sorts) %>%
+  knitr::kable(
+    digits = 4,
+    caption = "High-Low spreads: 3-month versus 12-month holding windows (raw returns)"
+  )
+```
+
+A three-year post-grant window is not feasible here: patent coverage ends in 2019 and monthly CRSP in the project files ends in 2020.
+
+# How the High–Low return spread accumulates over time when firms are sorted by patents per employee.
+```{r hl-timeseries, fig.cap="Cumulative High-Low return: raw vs market-adjusted (sort on Patents/Employees).", echo=FALSE}
+pm_raw <- portfolio_monthly(monthly, "patents_per_emp", "ret_w")
+pm_ex <- portfolio_monthly(monthly, "patents_per_emp", "excess_ret_w")
+hl_raw <- hl_series(pm_raw) %>% mutate(series = "Raw H-L")
+hl_ex <- hl_series(pm_ex) %>% mutate(series = "Market-adjusted H-L")
+hl_plot <- bind_rows(hl_raw, hl_ex) %>%
+  arrange(series, date) %>%
+  group_by(series) %>%
+  mutate(cum = cumprod(1 + hl) - 1) %>%
+  ungroup()
+
+ggplot(hl_plot, aes(date, cum, color = series)) +
+  geom_line(linewidth = 0.8) +
+  scale_y_continuous(labels = percent_format()) +
+  scale_color_manual(values = c("blue", "red")) +
+  labs(
+    title = "Cumulative High-Low Return by Patents / Employees",
+    x = NULL, y = "Cumulative return", color = NULL
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+The overall upward trend indicates that high-patents-per-employee firms outperformed low-patents-per-employee firms over the sample when evaluated using this compounded-spread measure.
+
+# Comparison of the average monthly returns of low-, middle-, and high-innovation portfolios
+```{r tercile-bars, fig.cap="Average monthly tercile returns: raw vs market-adjusted.", echo=FALSE}
+tercile_means <- lapply(c("ret_w", "excess_ret_w"), function(rc) {
+  portfolio_monthly(monthly, "patents_per_emp", rc) %>%
+    group_by(tercile_lab) %>%
+    summarise(mean_ret = mean(vw_ret, na.rm = TRUE), .groups = "drop") %>%
+    mutate(return_type = rc)
+}) %>% bind_rows() %>%
+  mutate(return_lab = ifelse(return_type == "ret_w", "Raw", "Market-adjusted"))
+
+ggplot(tercile_means, aes(tercile_lab, mean_ret, fill = return_lab)) +
+  geom_col(position = "dodge") +
+  scale_y_continuous(labels = percent_format(accuracy = 0.01)) +
+  scale_fill_manual(values = c("blue", "red")) +
+  labs(
+    title = "Mean Monthly Portfolio Return by Patents/Employees Tercile",
+    x = "Tercile", y = "Mean monthly return", fill = NULL
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+The figure compares average monthly returns across portfolios sorted by patents per employee.
+
+The high-innovation portfolio earns approximately 2.01% per month in raw returns, compared with about 1.47% and 1.46% for the low- and middle-innovation portfolios. After subtracting the market return, the corresponding averages are approximately 0.85%, 0.31%, and 0.31%. Thus, the return advantage is concentrated in the high-innovation group rather than increasing steadily across all three portfolios. Market adjustment reduces return levels but leaves the High–Low spread approximately unchanged at 0.54 percentage points per month.
+
+These results are consistent with higher subsequent returns among firms with high patents per employee, although this descriptive comparison does not establish causation or fully account for investment risk.
+
+
+# Return regressions (H1)
+
+We average monthly returns over each firm’s holding year (July $t+1$–June $t+2$), then regress that average on lagged innovation intensity with size, book-to-market, industry, and year controls. Portfolio sorts above still use the full monthly series.
+
+First, we tried to aggregate monthly observations into groups defined by firm, fiscal year, formation year, and industry. Within each group, it:
+- Calculates average monthly raw and market-adjusted returns.
+- Averages firm size and book-to-market.
+= Retains the first recorded innovation measure.
+- Keeps groups with at least six monthly rows.
+
+The outcome is an average monthly return within each group, not a compounded annual return.
+```{r annual-panel, include=FALSE}
+annual <- monthly %>%
+  group_by(gvkey, fyear, form_year, industry_group) %>%
+  summarise(
+    ret_w = mean(ret_w, na.rm = TRUE),
+    excess_ret_w = mean(excess_ret_w, na.rm = TRUE),
+    log_mktcap = mean(log_mktcap, na.rm = TRUE),
+    bm = mean(bm, na.rm = TRUE),
+    patents_per_emp = first(patents_per_emp),
+    patents_per_rd = first(patents_per_rd),
+    patents_per_at = first(patents_per_at),
+    log_patents = first(log_patents),
+    cites_per_patent_norm = first(cites_per_patent_norm),
+    n_months = n(),
+    .groups = "drop"
+  ) %>%
+  filter(n_months >= 6)
+```
+
+## Baseline regressions with `summary` and `broom::tidy`
+8 models: 4 innovation measures, each with raw and market-adjusted returns.
+```{r regressions-fit, echo=FALSE}
+# Patents per employee
+reg_emp_raw <- lm(
+  ret_w ~ patents_per_emp + log_mktcap + bm +
+    factor(industry_group) + factor(fyear),
+  data = annual
+)
+
+reg_emp_ex <- lm(
+  excess_ret_w ~ patents_per_emp + log_mktcap + bm +
+    factor(industry_group) + factor(fyear),
+  data = annual
+)
+
+# Patents per R&D expenditure
+reg_rd_raw <- lm(
+  ret_w ~ patents_per_rd + log_mktcap + bm +
+    factor(industry_group) + factor(fyear),
+  data = annual
+)
+
+reg_rd_ex <- lm(
+  excess_ret_w ~ patents_per_rd + log_mktcap + bm +
+    factor(industry_group) + factor(fyear),
+  data = annual
+)
+
+# Patents per assets
+reg_at_raw <- lm(
+  ret_w ~ patents_per_at + log_mktcap + bm +
+    factor(industry_group) + factor(fyear),
+  data = annual
+)
+
+reg_at_ex <- lm(
+  excess_ret_w ~ patents_per_at + log_mktcap + bm +
+    factor(industry_group) + factor(fyear),
+  data = annual
+)
+
+# Log of one plus patent count
+reg_log_raw <- lm(
+  ret_w ~ log_patents + log_mktcap + bm +
+    factor(industry_group) + factor(fyear),
+  data = annual
+)
+
+reg_log_ex <- lm(
+  excess_ret_w ~ log_patents + log_mktcap + bm +
+    factor(industry_group) + factor(fyear),
+  data = annual
+)
+
+# Display the main patents-per-employee models
+#summary(reg_emp_raw)
+
+#summary(reg_emp_ex)
+```
+
+```{r baseline, results='asis', echo=FALSE}
+stargazer(
+  reg_emp_raw, reg_emp_ex,
+  type = "latex",
+  header = FALSE,
+  no.space = TRUE,
+  digits = 3,
+  title = "Patents per employee models",
+  column.labels = c("Raw", "Adjusted"),
+  covariate.labels = c( "Patents per Employee",
+    "Log Market Cap", "Book-to-Market",
+    "Pharma", "Semiconductors",
+    "FY 2012", "FY 2013", "FY 2014", "FY 2015",
+    "FY 2016", "FY 2017", "FY 2018", "FY 2019",
+    "Constant"),
+  font.size = "small",
+  float = FALSE,
+  column.sep.width = "3pt",
+  single.row = FALSE
+)
+```
+
+The previous grpah showed that high-innovation firms sometimes earn higher returns than low-innovation firms. However, those groups might also differ in size, valuation, or industry. Hence, the regressions help answer: "Do firms with greater innovation intensity still earn higher returns when these other characteristics are held constant?"
+
+This model includes:
+
+Innovation: patents per employee in the two outputs shown.
+Firm size: log market capitalization (log_mktcap).
+Valuation: book-to-market ratio (bm).
+Industry controls: indicators for industry groups.
+Year controls: indicators that account for differences across years.
+
+The model used both raw returns and market-adjusted returns to see whether the relationship changes after subtracting the market benchmark.
+
+# Brief summary of the Baseline regressions
+Patents per employee are positively associated with subsequent average monthly stock returns, after controlling for firm size, book-to-market, industry, and year. The coefficients are positive for both raw and market-adjusted returns, with p-values of 0.0481 and 0.0456, respectively. These results provide modest evidence that firms with greater innovation intensity earn higher subsequent returns, although the relationship is only marginally significant at the 5% level.
+
+The result shows that a one additional patent per employee increase in patents per employee is associated with approximately:
+
+0.001692 percentage points higher average monthly raw returns.
+0.001707 percentage points higher average monthly market-adjusted returns.
+
+#What do the control variables show?
+- Firm size: The positive coefficient indicates that larger firms have higher average returns in this sample, conditional on the other included variables.
+- Book-to-market: The negative coefficient indicates that higher book-to-market firms have lower average returns in these specifications.
+- Industry and year indicators: These capture differences relative to the omitted reference industry and year. Their coefficients are not standalone industry returns or annual market returns.
+
+These are sample-specific associations, not general rules about stock returns.
+
+
+# Why do the \(R^2\)  values differ?
+The raw-return model explains approximately 18.86% of variation in its dependent variable, compared with 7.09% for the market-adjusted model.
+
+Because market adjustment changes the dependent variable and its variation, these values are not directly comparable measures of which model is better. Neither value represents the proportion of returns explained by innovation alone; each reflects the entire model, including controls.
+
+Now, collects the results from the previous 8 fitted regressions and presents the innovation coefficients in 1 comparison table:
+```{r regressions-tidy, echo=FALSE}
+
+# Combine the regression results
+reg_tidy_all <- bind_rows(
+  tidy_reg(reg_emp_raw, "Raw: patents/emp"),
+  tidy_reg(reg_emp_ex,  "Excess: patents/emp"),
+  tidy_reg(reg_rd_raw,  "Raw: patents/R&D"),
+  tidy_reg(reg_rd_ex,   "Excess: patents/R&D"),
+  tidy_reg(reg_at_raw,  "Raw: patents/assets"),
+  tidy_reg(reg_at_ex,   "Excess: patents/assets"),
+  tidy_reg(reg_log_raw, "Raw: log(1+patents)"),
+  tidy_reg(reg_log_ex,  "Excess: log(1+patents)")
+)
+
+# Keep only the innovation coefficients
+reg_focus <- reg_tidy_all %>%
+  filter(term %in% c(
+    "patents_per_emp", "patents_per_rd", "patents_per_at", "log_patents"
+  )) %>%
+  select(model, term, estimate, std.error, statistic, p.value, conf.low, conf.high, n, adj_r2)
+
+# Select the information to report
+reg_focus %>%
+  knitr::kable(
+    format = "latex",
+    booktabs = TRUE,
+    col.names = c(
+      "Model", "Term", "Coefficient", "Standard error",
+      "t-statistic", "p-value", "CI low", "CI high", "N", "Adj. R2"
+    ),
+    digits = c(0, 0, 4, 4, 3, 4, 4, 4, 0, 4),
+    format.args = list(scientific = FALSE, big.mark = ","),
+    caption = "Regression results for innovation measures and stock returns (broom::tidy)"
+    ) %>% 
+  kable_styling(latex_options = c("scale_down", "hold_position"))
+  
+```
+
+As a result, the main message is that different measures of innovation have different relationships with subsequent stock returns.
+
+# Patents per employee: a positive but borderline relationship
+Patents per employee measure patent output relative to workforce size. A higher ratio indicates more patenting activity for a given number of employees, although it does not necessarily mean higher-quality innovation.
+
+The results are:
+The coefficient for raw returns is 0.00001692, with a p-value of 0.0481, while the coefficient for market-adjusted returns is 0.00001707, with a p-value of 0.0456. Both coefficients are positive and statistically significant at the 5% level.
+
+This suggests that firms with higher patents per employee tend to have higher subsequent average monthly returns, conditional on the controls. However, the p-values are only slightly below 0.05. Therefore, the estimates are statistically significant at the conventional 5% level, but only narrowly so. The conclusion could be sensitive to changes in the sample, model specification, or standard-error method.
+
+# Patents per assets: clearer evidence of a positive relationship
+This ratio measures patent output relative to the firm’s asset base.
+
+The results are:
+The coefficient for raw returns is 0.0222, with a p-value of 0.0027, while the coefficient for market-adjusted returns is 0.0224, with a p-value of 0.0025. Both coefficients are positive and statistically significant at the 1% level.
+
+Under the reported standard-error assumptions, this provides stronger statistical evidence of a positive relationship than the patents-per-employee results. Firms with more patents relative to their assets tend to earn higher subsequent average monthly returns, after accounting for the included controls.
+
+However, the larger coefficient does not prove that this measure has the largest economic effect. Patents per assets and patents per employee have different units and distributions, so their coefficient sizes cannot be compared directly.
+
+# Patents per R&D: positive estimates, but more uncertainty
+Patents per R&D expenditure measure patent output relative to research spending. This is often used as an indicator of innovative efficiency, although it does not directly capture patent quality or the timing between research spending and patent production.
+
+The results are:
+The coefficient for raw returns is 0.0012, with a p-value of 0.0542, while the coefficient for market-adjusted returns is also 0.0012, with a p-value of 0.0526. Both coefficients are positive and statistically significant at the 10% level,but the p-values are slightly above 0.05. Therefore, you cannot reject a zero coefficient at the 5% significance level.
+
+This does not prove that no relationship exists. Rather, the estimates are not precise enough to meet that particular threshold. They would meet a 10% threshold, if that threshold was specified for your analysis. Importantly, the evidence here is not dramatically different from the patents-per-employee results: p-values just above and below 0.05 should not be treated as fundamentally opposite findings.
+
+# Log patent count: a negative relationship
+The variable is: log_patents = ln(1 + patent count)
+
+Unlike the 3 ratios, this measures the scale of total patenting activity, compressed using a logarithm. It is not divided by employees, assets, or R&D spending.
+
+The results are:
+The coefficient for raw returns is -0.0006, with a p-value of 0.0020, while the coefficient for market-adjusted returns is also -0.0006, with a p-value of 0.0026. Both coefficients are negative and statistically significant at the 1% level.
+
+This means that, conditional on the included controls, firms with higher log patent counts tend to have lower subsequent average monthly returns. It does not mean that every additional patent reduces returns by 0.0006. The coefficient applies to a one-unit change in the logarithmic measure, not to one additional patent.
+
+# Overall interpretation
+The evidence is more favorable for patenting relative to firm resources than for total patent volume. Patents per assets show a clearly positive association under the reported inference, patents per employee show a borderline positive association, and patents per R&D provide weaker positive evidence. Total patent count, measured logarithmically, shows a negative association. These findings highlight the importance of how innovation is measured, rather than establishing that innovation universally increases or decreases stock returns.
+
+
+# Coefficient plot
+```{r coef-plot, fig.cap="Innovation coefficients from broom::tidy (raw vs market-adjusted).", echo=FALSE}
+ggplot(reg_focus, aes(term, estimate, color = model)) +
+  geom_point(position = position_dodge(width = 0.55), size = 2.2) +
+  geom_errorbar(
+    aes(ymin = conf.low, ymax = conf.high),
+    position = position_dodge(width = 0.55),
+    width = 0.15
+  ) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey") +
+  coord_flip() +
+  labs(
+    title = "Innovation Coefficients",
+    x = NULL, y = "Estimate (95% CI)", color = "Model"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+## Nested models: quantity vs efficiency (`reg_a`, `reg`, `reg_b`)
+
+This section tests whether patent quantity and innovative efficiency each provide additional information (marginal effect) about stock returns. 
+Unlike earlier regressions, which examined innovation measures separately, the final model includes both measures together.
+
+- **`reg_a`:** controls only with no innovation, establishing a baseline.
+- **`reg`:** controls + patent quantity, assessing the additional association of patent quantity.
+- **`reg_b`:** controls + patent quantity + innovative efficiency, assessing efficiency while holding patent quantity constant.
+
+```{r nested-models, echo=FALSE}
+dat_nest <- annual %>%
+  filter(
+    !is.na(log_patents),
+    !is.na(patents_per_rd),
+    !is.na(ret_w),
+    !is.na(excess_ret_w),
+    !is.na(log_mktcap),
+    !is.na(bm)
+  )
+
+# --- Raw returns ---
+reg_a_raw <- lm(
+  ret_w ~ log_mktcap + bm + factor(industry_group) + factor(fyear),
+  data = dat_nest
+)
+reg_raw <- update(reg_a_raw, . ~ . + log_patents)
+reg_b_raw <- update(reg_raw, . ~ . + patents_per_rd)
+
+# --- Market-adjusted returns ---
+reg_a_ex <- lm(
+  excess_ret_w ~ log_mktcap + bm + factor(industry_group) + factor(fyear),
+  data = dat_nest
+)
+reg_ex <- update(reg_a_ex, . ~ . + log_patents)
+reg_b_ex <- update(reg_ex, . ~ . + patents_per_rd)
+
+#summary(reg_a_raw)
+#summary(reg_raw)
+#summary(reg_b_raw)
+```
+
+```{r nested, results='asis', echo=FALSE}
+stargazer(
+  reg_a_raw, reg_raw, reg_b_raw,
+  type = "latex",
+  header = FALSE,
+  no.space = TRUE,
+  digits = 3,
+  title = "Nested models",
+  column.labels = c("Baseline", "Quantity", "Quantity + Eff."),
+  covariate.labels = c(
+    "Log Market Cap", "Book-to-Market",
+    "Pharma", "Semiconductors",
+    "FY 2012", "FY 2013", "FY 2014", "FY 2015",
+    "FY 2016", "FY 2017", "FY 2018", "FY 2019",
+    "Log(1 + Patents)", "Patents / RD"),
+  font.size = "small",
+  float = FALSE,
+  column.sep.width = "3pt",
+  single.row = FALSE
+)
+```
+
+**Model A: Controls only.** 
+The baseline model examines the association between average monthly raw stock returns and firm size, book-to-market, industry, and year, without including innovation measures. Firm size has a positive and statistically significant coefficient, while book-to-market has a negative and statistically significant coefficient. The model explains approximately 17.79% of the variation in returns, with an adjusted \(R^2\) of 17.72%. Using 13,317 observations, it provides a benchmark for evaluating whether patent quantity and innovative efficiency add explanatory power.
+
+**Model 2: Adding patent quantity.**
+Including the logarithm of one plus patent count produces a negative coefficient of approximately -0.00223, which is statistically significant at the 1% level. This indicates that greater patent quantity is associated with lower subsequent average monthly raw returns, after controlling for firm size, book-to-market, industry, and year. The model’s \(R^2\) increases to 18.13%, and adjusted \(R^2\) rises to 18.05%. Patent quantity therefore provides additional explanatory information, although the improvement in model fit is modest.
+
+**Model B: Adding innovative efficiency.** 
+Adding patents per R&D expenditure alongside patent quantity produces a positive coefficient of approximately 0.00404, significant at the 1% level. Meanwhile, the coefficient on log patent count remains negative and statistically significant, at approximately -0.00312. These findings suggest that higher patent output relative to R&D spending is associated with higher subsequent returns, even after accounting for patent quantity and the other controls. The model’s \(R^2\) increases to 18.35%, with an adjusted \(R^2\) of 18.27%. Overall, innovative efficiency adds explanatory information beyond patent quantity, but the incremental improvement is modest, and these associations do not establish causation.
+
+The nested regressions distinguish between patent quantity and innovative efficiency using a common sample of 13,317 observations. Adding log patent count to the controls-only model produces a negative and statistically significant coefficient and increases \(R^2\) 
+from 17.79% to 18.13%. Adding patents per R&D expenditure further increases \(R^2\)  to 18.35%. 
+
+In the full model, patents per R&D are positively associated with subsequent average monthly raw returns, while log patent count remains negatively associated with returns. These findings suggest that innovative efficiency provides additional explanatory information beyond patent quantity, although the improvement in overall model fit is modest. The results describe conditional associations rather than causal effects, and statistical inference remains dependent on the standard-error assumptions.
+
+
+# Why is patents per R&D significant here but not in the earlier table?
+In your earlier separate regression, the raw-return p-value for patents per R&D was approximately 0.0542. Here, it is much smaller.
+
+The key difference is that this model also controls for patent quantity.
+
+These models answer different questions:
+
+Earlier model: How is patents per R&D associated with returns, controlling for firm characteristics?
+
+Current model: How is patents per R&D associated with returns, controlling for firm characteristics and total patent quantity?
+Adding a related variable can change both the coefficient and its standard error. Your results indicate that the positive efficiency association becomes much clearer after accounting for patent quantity.
+
+
+# Organize the results from 6 nested regressions
+```{r nested-tidy, echo=FALSE}
+nested_tidy <- bind_rows(
+  tidy_reg(reg_a_raw, "reg_a raw (controls only)"),
+  tidy_reg(reg_raw,   "reg raw (+ quantity)"),
+  tidy_reg(reg_b_raw, "reg_b raw (+ efficiency)"),
+  tidy_reg(reg_a_ex,  "reg_a excess (controls only)"),
+  tidy_reg(reg_ex,    "reg excess (+ quantity)"),
+  tidy_reg(reg_b_ex,  "reg_b excess (+ efficiency)")
+) %>%
+  filter(term %in% c("log_patents", "patents_per_rd", "log_mktcap", "bm"))
+
+nested_tidy  #collect the coefficients into one table
+```
+
+The result combines selected coefficients from the six nested regressions into a single comparison table, covering both raw and market-adjusted returns. All models use a common sample of 13,317 observations and retain industry and year controls. 
+
+For the raw-return models shown, firm size is positively associated with returns, while book-to-market is negatively associated with returns. Patent quantity has a negative and statistically significant coefficient, changing from approximately -0.00223 when first introduced to -0.00312 when innovative efficiency is included. 
+
+In the full model, patents per R&D expenditure have a positive and statistically significant coefficient of approximately 0.00404. Adjusted \(R^2\) increases from 17.72% in the controls-only model to 18.05% after adding patent quantity and 18.27% after adding innovative efficiency. 
+
+These results suggest that innovative efficiency provides additional explanatory information beyond patent quantity, although the improvement in overall fit is modest.
+
+# Test whether adding patent quantity and innovative efficiency improves model fit
+```{r nested-anova, echo=FALSE}
+# Hypothesis tests: does adding quantity / efficiency improve fit?
+anova(reg_a_raw, reg_raw, reg_b_raw)
+anova(reg_a_ex, reg_ex, reg_b_ex)
+```
+
+The function of anova() uses sequential partial F-tests to assess whether adding patent quantity and then innovative efficiency significantly improves model fit. 
+
+For raw returns, adding patent quantity produces an F-statistic of 55.74, while adding innovative efficiency produces an F-statistic of 35.35. The corresponding statistics for market-adjusted returns are 54.92 and 35.19. All four p-values are below 0.001, indicating that patent quantity contributes explanatory information beyond the controls and that innovative efficiency contributes further information beyond controls and patent quantity. 
+
+The consistency across return measures supports the statistical relevance of both additions under the conventional test assumptions. 
+
+
+# Drop-one regression sensitivity analysis
+
+`update()` workflow: start from the full model and **drop one regressor at a time** with `. ~ . - variable`, then compare the tidy coefficient tables. This shows whether the innovation result depends on a particular control.
+
+```{r drop-one-raw, echo=FALSE}
+# Full model (raw returns): quantity + efficiency + controls
+reg_full_raw <- reg_b_raw
+
+reg_drop_qty_raw  <- update(reg_full_raw, . ~ . - log_patents)
+reg_drop_eff_raw  <- update(reg_full_raw, . ~ . - patents_per_rd)
+reg_drop_size_raw <- update(reg_full_raw, . ~ . - log_mktcap)
+reg_drop_bm_raw   <- update(reg_full_raw, . ~ . - bm)
+
+#summary(reg_full_raw)
+#summary(reg_drop_qty_raw)
+#summary(reg_drop_eff_raw)
+```
+
+
+```{r drop, results='asis', echo=FALSE}
+stargazer(
+  reg_full_raw, reg_drop_qty_raw, reg_drop_eff_raw,
+  type = "latex",
+  header = FALSE,
+  no.space = TRUE,
+  digits = 3,
+  title = "Drop-one analysis",
+  column.labels = c("Full model", "Drop quantity", "Drop efficiency"),
+  covariate.labels = c(
+    "Log Market Cap", "Book-to-Market",
+    "Pharma", "Semiconductors",
+    "FY 2012", "FY 2013", "FY 2014", "FY 2015",
+    "FY 2016", "FY 2017", "FY 2018", "FY 2019",
+    "Log(1 + Patents)", "Patents / RD"),
+  font.size = "small",
+  float = FALSE,
+  column.sep.width = "3pt",
+  single.row = FALSE
+)
+```
+
+
+```{r drop-one-raw-tidy, echo=FALSE}
+drop_one_raw_tidy <- bind_rows(
+  tidy_reg(reg_full_raw,     "Full"),
+  tidy_reg(reg_drop_qty_raw, "Drop log_patents"),
+  tidy_reg(reg_drop_eff_raw, "Drop patents_per_rd"),
+  tidy_reg(reg_drop_size_raw,"Drop log_mktcap"),
+  tidy_reg(reg_drop_bm_raw,  "Drop bm")
+) %>%
+  filter(term %in% c("log_patents", "patents_per_rd", "log_mktcap", "bm"))
+
+drop_one_raw_tidy
+```
+
+The drop-one analysis shows that the positive association between innovative efficiency and subsequent average monthly raw stock returns depends importantly on controlling for patent quantity. 
+
+In the full model, patents per R&D expenditure have a positive coefficient of approximately 0.00404 and are significant at the 1% level; after removing log patent count, the coefficient falls to approximately 0.00117 and is no longer significant at the 5% level (\(p = 0.0542\)). 
+
+In contrast, patent quantity remains negatively and highly significantly associated with returns when innovative efficiency is removed, although its coefficient becomes smaller in magnitude, changing from -0.00312 to -0.00223. Adjusted \(R^2\) also falls when either innovation measure is excluded. 
+
+Overall, these findings highlight the importance of distinguishing patent quantity from innovative efficiency: the negative quantity association persists across the displayed specifications, while the positive efficiency association is more sensitive to model specification. These results describe conditional associations rather than causal effects.
+
+
+
+```{r drop-one-excess, echo=FALSE}
+# Same drop-one sequence for market-adjusted returns
+reg_full_ex <- reg_b_ex
+
+reg_drop_qty_ex  <- update(reg_full_ex, . ~ . - log_patents)
+reg_drop_eff_ex  <- update(reg_full_ex, . ~ . - patents_per_rd)
+reg_drop_size_ex <- update(reg_full_ex, . ~ . - log_mktcap)
+reg_drop_bm_ex   <- update(reg_full_ex, . ~ . - bm)
+
+#summary(reg_full_ex)
+```
+
+
+```{r full_market, results='asis', echo=FALSE}
+stargazer(
+  reg_full_ex,
+  type = "latex",
+  header = FALSE,
+  no.space = TRUE,
+  digits = 3,
+  title = "Full market adjusted model",
+  font.size = "small",
+  float = FALSE,
+  column.sep.width = "3pt",
+  single.row = FALSE
+)
+```
+
+```{r drop-one-excess-tidy, echo=FALSE}
+drop_one_ex_tidy <- bind_rows(
+  tidy_reg(reg_full_ex,     "Full"),
+  tidy_reg(reg_drop_qty_ex, "Drop log_patents"),
+  tidy_reg(reg_drop_eff_ex, "Drop patents_per_rd"),
+  tidy_reg(reg_drop_size_ex,"Drop log_mktcap"),
+  tidy_reg(reg_drop_bm_ex,  "Drop bm")
+) %>%
+  filter(term %in% c("log_patents", "patents_per_rd", "log_mktcap", "bm"))
+
+drop_one_ex_tidy
+```
+
+The full market-adjusted-return model shows that patent quantity and innovative efficiency have opposite associations with subsequent average monthly returns after controlling for firm size, book-to-market, industry, and year. Log patent count has a negative coefficient of approximately -0.00310, while patents per R&D expenditure have a positive coefficient of approximately 0.00403; both are statistically significant at the 1% level. These estimates closely resemble the full raw-return model’s results, suggesting that subtracting the market benchmark does not materially change the estimated innovation relationships. Firm size remains positively associated with returns, while book-to-market remains negatively associated. The model explains approximately 8.63% of the variation in market-adjusted returns, with an adjusted \(R^2\) of 8.54%. Although the code also creates models that remove individual variables, only the full model’s results are displayed, so this output alone does not establish robustness to those exclusions.
+
+
+```{r drop-one-plot, fig.cap="Drop-one: patents_per_rd and log_patents coefficients across nested updates.", echo=FALSE}
+drop_plot <- bind_rows(
+  drop_one_raw_tidy %>% mutate(return_lab = "Raw"),
+  drop_one_ex_tidy %>% mutate(return_lab = "Market-adjusted")
+) %>%
+  filter(term %in% c("log_patents", "patents_per_rd"))
+
+ggplot(drop_plot, aes(model, estimate, color = term)) +
+  geom_point(size = 2.5) +
+  geom_errorbar(aes(ymin = conf.low, ymax = conf.high), width = 0.15) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey40") +
+  facet_wrap(~return_lab) +
+  coord_flip() +
+  labs(
+    title = "Drop-one update() Results",
+    x = NULL, y = "Coefficient", color = "Term"
+  ) +
+  theme_minimal(base_size = 11)+
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+The drop-one coefficient plot shows that the innovation results are similar for raw and market-adjusted returns but sensitive to which variables are included. 
+
+In the full models, patent quantity is negatively associated with returns, while innovative efficiency is positively associated, with both 95% confidence intervals excluding zero. Removing patent quantity weakens the positive efficiency association, causing its confidence interval to include zero, whereas removing efficiency leaves the negative quantity association statistically significant. 
+
+Most notably, excluding firm size reverses both relationships: patent quantity becomes positively associated with returns, while innovative efficiency becomes negatively associated. Removing book-to-market, however, preserves the full model’s coefficient directions and statistical significance. 
+
+Overall, the plot highlights firm size as an important control and shows that the innovation associations are specification-dependent, despite their consistency across the two return measures.
+
+
+
+
+# Bootstrap inference
+
+Following the bootstrap workflow, we resample monthly High-Low spreads (and regression coefficients) with `sample(..., replace = TRUE)`.
+
+```{r bootstrap-detail, echo=FALSE}
+boot_emp_raw <- bootstrap_hl(
+  hl_series(portfolio_monthly(monthly, "patents_per_emp", "ret_w")),
+  bootsize = 250
+) %>% mutate(measure = "patents_per_emp", return_lab = "Raw")
+
+boot_emp_ex <- bootstrap_hl(
+  hl_series(portfolio_monthly(monthly, "patents_per_emp", "excess_ret_w")),
+  bootsize = 250
+) %>% mutate(measure = "patents_per_emp", return_lab = "Market-adjusted")
+
+boot_rd_raw <- bootstrap_hl(
+  hl_series(portfolio_monthly(monthly, "patents_per_rd", "ret_w")),
+  bootsize = 250
+) %>% mutate(measure = "patents_per_rd", return_lab = "Raw")
+
+boot_rd_ex <- bootstrap_hl(
+  hl_series(portfolio_monthly(monthly, "patents_per_rd", "excess_ret_w")),
+  bootsize = 250
+) %>% mutate(measure = "patents_per_rd", return_lab = "Market-adjusted")
+
+boot_hl_tbl <- bind_rows(boot_emp_raw, boot_emp_ex, boot_rd_raw, boot_rd_ex)
+boot_hl_tbl
+```
+**Bootstrap portfolio spreads:** 
+Using 250 bootstrap replications, the high-minus-low portfolio spread based on patents per employee has an estimated mean monthly return of approximately 0.542%, with a 95% confidence interval of 0.126% to 0.934%. Because the interval excludes zero, the results support a positive return spread between high- and low-patents-per-employee portfolios. In contrast, the patents-per-R&D spread averages approximately 0.104% per month, with a confidence interval of -0.261% to 0.497%, providing no statistically clear evidence of a nonzero spread. Raw and market-adjusted results are identical in the displayed output, consistent with subtracting a common monthly market return from both portfolio legs, which cancels in the high-minus-low calculation.
+
+```{r bootstrap-coef, echo=FALSE}
+boot_coef_tbl <- bind_rows(
+  bootstrap_coef(annual, "patents_per_emp", "ret_w", bootsize = 250) %>%
+    mutate(return_lab = "Raw"),
+  bootstrap_coef(annual, "patents_per_emp", "excess_ret_w", bootsize = 250) %>%
+    mutate(return_lab = "Market-adjusted"),
+  bootstrap_coef(annual, "patents_per_rd", "ret_w", bootsize = 250) %>%
+    mutate(return_lab = "Raw"),
+  bootstrap_coef(annual, "patents_per_rd", "excess_ret_w", bootsize = 250) %>%
+    mutate(return_lab = "Market-adjusted")
+)
+boot_coef_tbl
+```
+
+**Bootstrap regression coefficients:** 
+The coefficient bootstrap produces a different pattern. Patents per employee has a small positive mean coefficient for both raw and market-adjusted returns, but both 95% confidence intervals include zero, indicating that the regression association is not statistically distinguishable from zero. Conversely, patents per R&D expenditure has positive bootstrap mean coefficients of approximately 0.00121 for both return measures, with confidence intervals of approximately 0.000098 to 0.00250 for raw returns and 0.000106 to 0.00251 for market-adjusted returns. These intervals exclude zero, supporting a positive association in the bootstrapped regression specifications. Overall, the evidence differs across portfolio sorts and regressions, which measure different relationships; moreover, 250 replications should be treated as preliminary, with more replications advisable to assess confidence-interval stability.
+
+
+
+
+
+# H2: repeat the H1 tests with citations, then a dummy and binomial test
+
+H1 used patent *counts* and intensity ratios. H2 keeps the same return outcomes, the same controls, and the same High–Low design, but replaces the ranking variable with **citation intensity**. Patent characteristics in these data include grant year, application-to-grant lag, forward citations, and citations per patent. Forward citations are a quality-style proxy: a patent that later inventors cite is treated as more influential than a patent that is never cited. Late-grant years have truncated citation windows, so we also use year-normalized citations.
+
+We do **not** require citations to explain returns after controlling for the raw count. We only ask whether the H1 pattern still appears when innovation is scored by citations.
+
+```{r h2-citation-sorts, echo=FALSE}
+cite_measures <- c("cites_per_patent", "cites_per_patent_norm")
+
+cite_sorts <- lapply(cite_measures, function(m) {
+  pm <- portfolio_monthly(monthly, m, return_col = "ret_w")
+  hl <- hl_series(pm)
+  bind_cols(
+    tibble(measure = m, return_type = "ret_w"),
+    summarise_hl(hl),
+    bootstrap_hl(hl, bootsize = 250)
+  )
+}) %>% bind_rows()
+
+cite_sorts %>%
+  dplyr::select(
+    measure, return_type, n_months, mean_hl, sd_hl,
+    t_stat, p_value, boot_mean, boot_se, ci_low, ci_high, bootsize
+  ) %>%
+  knitr::kable(
+    format = "latex",
+    booktabs = TRUE,
+    digits = 4,
+    format.args = list(scientific = FALSE),
+    col.names = c(
+      "Measure", "Return", "Months", "Mean H-L", "SD",
+      "t-stat", "p-val", "Boot Mean", "Boot SE", "CI Low", "CI High", "B"
+    ),
+    caption = "H2 portfolio sorts: citation intensity High-Low spreads (raw returns)"
+  ) %>%
+  kableExtra::kable_styling(
+    latex_options = c("scale_down", "hold_position"),
+    font_size = 8
+  )
+```
+
+```{r h2-citation-regs, echo=FALSE}
+reg_cite_raw <- lm(
+  ret_w ~ cites_per_patent_norm + log_mktcap + bm +
+    factor(industry_group) + factor(fyear),
+  data = annual
+)
+reg_cite_ex <- lm(
+  excess_ret_w ~ cites_per_patent_norm + log_mktcap + bm +
+    factor(industry_group) + factor(fyear),
+  data = annual
+)
+reg_cite_drop_size <- update(reg_cite_raw, . ~ . - log_mktcap)
+reg_cite_drop_bm <- update(reg_cite_raw, . ~ . - bm)
+```
+
+```{r h2-stargazer, results='asis', echo=FALSE}
+stargazer(
+  reg_cite_raw, reg_cite_ex, reg_cite_drop_size, reg_cite_drop_bm,
+  type = "latex",
+  header = FALSE,
+  no.space = TRUE,
+  digits = 3,
+  title = "H2 citation regressions (repeat H1 design; drop-one on the last two columns)",
+  column.labels = c("Raw", "Adjusted", "Drop size", "Drop B/M"),
+  covariate.labels = c("Normalized Cites",
+    "Log Market Cap", "Book-to-Market",
+    "Pharma", "Semiconductors",
+    "FY 2012", "FY 2013", "FY 2014", "FY 2015",
+    "FY 2016", "FY 2017", "FY 2018", "FY 2019"
+    ),
+  font.size = "small",
+  float = FALSE,
+  column.sep.width = "3pt",
+  single.row = FALSE,
+  df = FALSE
+)
+```
+
+**High-innovation dummy and binomial tests.** We recode the H1 patents-per-employee tercile into a dummy equal to 1 if the firm is in the High group that year. A binomial test then asks whether High firms post **positive** market-adjusted holding-year returns more often than a fair coin (50%). A second binomial test asks whether the monthly High–Low spread is positive in more than half of months.
+
+```{r h2-dummy-binomial, echo=FALSE}
+annual_dummy <- annual %>%
+  filter(!is.na(patents_per_emp), !is.na(excess_ret_w), !is.na(ret_w)) %>%
+  group_by(form_year) %>%
+  mutate(high_innov = as.integer(ntile(patents_per_emp, 3) == 3)) %>%
+  ungroup()
+
+reg_dummy_raw <- lm(
+  ret_w ~ high_innov + log_mktcap + bm +
+    factor(industry_group) + factor(fyear),
+  data = annual_dummy
+)
+reg_dummy_ex <- lm(
+  excess_ret_w ~ high_innov + log_mktcap + bm +
+    factor(industry_group) + factor(fyear),
+  data = annual_dummy
+)
+
+high_pos <- annual_dummy %>%
+  filter(high_innov == 1)
+
+binom_high <- binom.test(
+  x = sum(high_pos$excess_ret_w > 0),
+  n = nrow(high_pos),
+  p = 0.5,
+  alternative = "greater"
+)
+
+hl_emp <- hl_series(portfolio_monthly(monthly, "patents_per_emp", "excess_ret_w"))
+binom_months <- binom.test(
+  x = sum(hl_emp$hl > 0),
+  n = nrow(hl_emp),
+  p = 0.5,
+  alternative = "greater"
+)
+
+binom_tbl <- tibble(
+  test = c(
+    "High-innovation firm-years with excess return > 0",
+    "Months with patents/emp High-Low spread > 0"
+  ),
+  successes = c(binom_high$statistic, binom_months$statistic),
+  n = c(binom_high$parameter, binom_months$parameter),
+  p_hat = c(unname(binom_high$estimate), unname(binom_months$estimate)),
+  p_value = c(binom_high$p.value, binom_months$p.value)
+)
+
+knitr::kable(
+  binom_tbl,
+  digits = 4,
+  caption = "Binomial tests of H2 dummy / High-Low sign (null probability = 0.5)"
+)
+```
+
+```{r h2-dummy-stargazer, results='asis', echo=FALSE}
+stargazer(
+  reg_dummy_raw, reg_dummy_ex,
+  type = "latex",
+  header = FALSE,
+  no.space = TRUE,
+  digits = 3,
+  title = "H2 dummy regressions: High tercile of patents per employee",
+  column.labels = c("Raw", "Adjusted"),
+  font.size = "small",
+  float = FALSE,
+  column.sep.width = "3pt",
+  single.row = FALSE
+)
+```
+
+The dummy coefficient is the average return difference between High and non-High firms after the same size, book-to-market, industry, and year controls used in H1. The binomial tests ignore magnitude and ask only whether the *sign* of outperformance occurs more often than chance.
+
+# Robustness: industry breakdown
+```{r industry, echo=FALSE}
+ind_results <- lapply(c("Pharma", "Semiconductors", "Other"), function(ind) {
+  sub <- monthly %>% filter(industry_group == ind)
+  lapply(c("ret_w", "excess_ret_w"), function(rc) {
+    # Need enough firms per formation year for terciles
+    ok_years <- sub %>%
+      filter(!is.na(patents_per_emp)) %>%
+      count(form_year) %>%
+      filter(n >= 30)
+    sub2 <- sub %>% filter(form_year %in% ok_years$form_year)
+    if (nrow(sub2) < 100) {
+      return(tibble(
+        industry = ind, return_type = rc, n_months = NA_integer_,
+        mean_hl = NA_real_, t_stat = NA_real_, p_value = NA_real_
+      ))
+    }
+    hl <- hl_series(portfolio_monthly(sub2, "patents_per_emp", rc))
+    bind_cols(
+      tibble(industry = ind, return_type = rc),
+      summarise_hl(hl)
+    )
+  }) %>% bind_rows()
+}) %>% bind_rows() %>%
+  mutate(return_lab = ifelse(return_type == "ret_w", "Raw", "Market-adjusted"))
+
+ind_results %>% select(industry, return_lab, n_months, mean_hl, t_stat, p_value)
+```
+
+```{r industry-bar, fig.cap="High-Low mean monthly return by industry (Patents/Employees).", echo=FALSE}
+ind_plot <- ind_results %>% filter(!is.na(mean_hl))
+if (nrow(ind_plot) > 0) {
+  ggplot(ind_plot, aes(industry, mean_hl, fill = return_lab)) +
+    geom_col(position = "dodge") +
+    scale_y_continuous(labels = percent_format(accuracy = 0.01)) +
+    scale_fill_manual(values = c("#4C78A8", "#F58518")) +
+    labs(
+      title = "Industry High-Low Spreads (patents / employees)",
+      x = NULL, y = "Mean monthly H-L", fill = NULL
+    ) +
+    theme_minimal(base_size = 12)+
+    theme(plot.title = element_text(hjust = 0.5))
+}
+```
+This industry split is a **robustness check**, not a third main hypothesis: we re-run the H1 patents-per-employee High–Low sort inside Pharma, Semiconductors, and Other.
+
+The industry-level portfolio analysis suggests that the return spread associated with patents per employee varies across industry groups. 
+
+Over 102 months, the “Other” industry group exhibits a positive high-minus-low average monthly return of approximately 0.467%, which is statistically significant at the 5% level (\(t = 2.51\), \(p = 0.0135\)). 
+
+In contrast, Pharma and Semiconductors have negative average spreads of approximately -0.107% and -0.251%, respectively, neither of which is statistically significant (\(p = 0.831\) and \(p = 0.719\)). 
+
+Raw and market-adjusted spreads are identical, consistent with a common monthly market benchmark cancelling between the high and low portfolio legs. 
+
+Overall, the positive spread is evident in the “Other” group but not in the two named industries. 
+
+
+
+
+# Findings summary
+
+Across 102 months, high-minus-low innovation portfolios earned average monthly spreads of **0.54% for patents per employee, 0.66% for patents per assets, and 0.34% for log patent count**, all significant at the 5% level, whereas the **0.09% patents-per-R&D spread** was insignificant. 
+
+High-patents-per-employee firms earned **2.01% monthly raw returns**, compared with **1.47%** for low-innovation firms; market-adjusted averages were **0.85% and 0.31%**, respectively. 
+
+Baseline regressions showed positive associations for patents per employee (\(p=0.0481\)) and patents per assets (\(p=0.0027\)), but a negative association for log patent count (\(p=0.0020\)). 
+
+In the nested raw-return model using **13,317 observations**, patent quantity had a coefficient of **-0.00312**, while patents per R&D had a coefficient of **0.00404**, both significant at 1%; adding these measures increased \(R^2\) from **17.79% to 18.35%**. 
+
+Across **250 bootstrap replications**, the patents-per-employee portfolio spread had a **95% confidence interval of 0.126%–0.934%**, although its regression coefficient intervals included zero. 
+
+Industry spreads were **0.467% for Other** (\(p=0.0135\)), **-0.107% for Pharma** (\(p=0.831\)), and **-0.251% for Semiconductors** (\(p=0.719\)), but these results alone do not establish significant cross-industry differences. 
+
+H2 citation sorts and citation regressions repeat the H1 design with a quality-style score; the high-innovation dummy and binomial tests ask whether outperformance is more frequent than a 50% coin toss. Industry spreads are treated as robustness, not as a separate main claim.
+
+Innovation intensity—not simply patent volume—shows selective evidence of return predictability. High-patents-per-1,000-employees firms outperformed low-intensity firms by approximately 0.54 percentage points per month.
+
+Regressions show positive associations for patents relative to employees and assets, but a negative association for log patent count after controls. The positive patents-per-R&D association becomes stronger when patent quantity is included.
+
+Evidence is sensitive to measurement, model specification and industry: the patents-per-employee spread is significant in “Other” industries, but not in pharmaceuticals or semiconductors.
+
+Overall, innovation intensity provides selective evidence of return predictability, rather than a universal innovation premium; the findings remain sensitive to measurement and model specification and do not establish causation or fully risk-adjusted outperformance.
+
+
+# Limitations
+
+- Patent data end in 2019; forward citations for late grants are truncated (we year-normalize).
+- Missing R&D and employees are common; those ratios exclude affected firm–years rather than coding zeros.
+- Market adjustment uses CRSP `vwretd` only (not a full Fama–French multi-factor model).
+- Patent litigation and expiration tests are out of scope for the listed datasets.
+
+# References
+- WRDS US Patents; Compustat; CRSP (Wharton Research Data Services).
